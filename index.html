@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>头部单词练习 - 稳定版</title>
+    <style>
+        body { margin: 0; background: #2c3e50; color: white; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
+        #status-board { position: fixed; top: 10px; left: 10px; background: rgba(0,0,0,0.7); padding: 10px; font-size: 12px; border-radius: 5px; z-index: 1000; max-width: 300px; }
+        #game-container { position: relative; width: 640px; height: 480px; background: #000; border-radius: 15px; border: 4px solid #95a5a6; box-shadow: 0 0 20px rgba(0,0,0,0.5); }
+        video, canvas { position: absolute; width: 640px; height: 480px; border-radius: 10px; transform: scaleX(-1); }
+        #ui { position: absolute; top: 20px; width: 100%; text-align: center; pointer-events: none; }
+        #word { font-size: 60px; font-weight: bold; text-shadow: 0 4px 10px rgba(0,0,0,0.8); }
+        #msg { font-size: 30px; color: #2ecc71; font-weight: bold; opacity: 0; }
+        #start-btn { padding: 20px 40px; font-size: 24px; cursor: pointer; background: #e74c3c; color: white; border: none; border-radius: 10px; z-index: 2000; }
+        .loading-mask { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); display: flex; align-items: center; justify-content: center; flex-direction: column; z-index: 1500; }
+    </style>
+</head>
+<body>
+
+    <div id="status-board">状态监控：<br><span id="status-text">正在检查环境...</span></div>
+
+    <div id="game-container">
+        <div id="loading-mask" class="loading-mask">
+            <button id="start-btn">点击开始游戏</button>
+            <p id="loading-info" style="margin-top:20px;">请先点击开始按钮</p>
+        </div>
+        <video id="video" playsinline></video>
+        <canvas id="canvas"></canvas>
+        <div id="ui">
+            <div id="word">LOADING...</div>
+            <div id="msg">GREAT!</div>
+        </div>
+    </div>
+
+    <!-- 必须引入的 MediaPipe 库 -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3"></script>
+
+    <script>
+        const statusText = document.getElementById('status-text');
+        const startBtn = document.getElementById('start-btn');
+        const loadingInfo = document.getElementById('loading-info');
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const wordEl = document.getElementById('word');
+        const msgEl = document.getElementById('msg');
+
+        let faceLandmarker, handLandmarker;
+        let lastTime = -1;
+        const words = ['eye', 'nose', 'mouth', 'ear', 'head'];
+        let currentWord = "";
+
+        // 1. 初始化音效
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function beep() {
+            const osc = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            osc.connect(g); g.connect(audioCtx.destination);
+            osc.frequency.value = 800;
+            g.gain.setValueAtTime(0.1, audioCtx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+        }
+
+        // 2. 点击开始
+        startBtn.onclick = async () => {
+            startBtn.style.display = 'none';
+            loadingInfo.innerText = "正在请求摄像头并加载 AI 模型...";
+            statusText.innerText = "正在初始化...";
+            initGame();
+        };
+
+        async function initGame() {
+            try {
+                // 加载 WASM
+                const vision = await tasksVision.FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+                );
+                
+                statusText.innerText = "WASM 已加载，正在下载模型文件...";
+
+                // 加载人脸模型
+                faceLandmarker = await tasksVision.FaceLandmarker.createFromOptions(vision, {
+                    baseOptions: { 
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task" 
+                    },
+                    runningMode: "VIDEO"
+                });
+
+                // 加载手部模型
+                handLandmarker = await tasksVision.HandLandmarker.createFromOptions(vision, {
+                    baseOptions: { 
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task" 
+                    },
+                    runningMode: "VIDEO",
+                    numHands: 1
+                });
+
+                statusText.innerText = "模型加载成功，启动摄像头...";
+                
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+                video.srcObject = stream;
+                video.play();
+
+                video.onloadeddata = () => {
+                    document.getElementById('loading-mask').style.display = 'none';
+                    statusText.innerText = "游戏运行中";
+                    nextWord();
+                    render();
+                };
+
+            } catch (err) {
+                console.error(err);
+                statusText.innerHTML = `<b style="color:red">错误: ${err.message}</b><br>请确保：<br>1. 使用了 https 或 localhost 访问<br>2. 网络可以访问 googleapis.com`;
+                loadingInfo.innerText = "启动失败，见左上角错误信息";
+            }
+        }
+
+        function nextWord() {
+            currentWord = words[Math.floor(Math.random() * words.length)];
+            wordEl.innerText = currentWord.toUpperCase();
+            msgEl.style.opacity = 0;
+        }
+
+        function render() {
+            if (video.currentTime !== lastTime) {
+                lastTime = video.currentTime;
+                const faceRes = faceLandmarker.detectForVideo(video, performance.now());
+                const handRes = handLandmarker.detectForVideo(video, performance.now());
+
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                if (faceRes.faceLandmarks.length > 0 && handRes.landmarks.length > 0) {
+                    checkMatch(faceRes.faceLandmarks[0], handRes.landmarks[0]);
+                }
+            }
+            requestAnimationFrame(render);
+        }
+
+        function checkMatch(face, hand) {
+            const tip = hand[8]; // 食指
+            let target = null;
+            let limit = 0.08;
+
+            // 关键点映射
+            if (currentWord === 'nose') target = face[1];
+            if (currentWord === 'mouth') target = face[13];
+            if (currentWord === 'head') target = face[10];
+            
+            if (currentWord === 'eye') {
+                if (dist(tip, face[33]) < limit || dist(tip, face[263]) < limit) doSuccess();
+            } else if (currentWord === 'ear') {
+                if (dist(tip, face[234]) < limit || dist(tip, face[454]) < limit) doSuccess();
+            } else if (target && dist(tip, target) < limit) {
+                doSuccess();
+            }
+        }
+
+        function dist(p1, p2) {
+            return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+        }
+
+        let cool = false;
+        function doSuccess() {
+            if (cool) return;
+            cool = true;
+            msgEl.style.opacity = 1;
+            beep();
+            setTimeout(() => {
+                nextWord();
+                cool = false;
+            }, 1000);
+        }
+    </script>
+</body>
+</html>
